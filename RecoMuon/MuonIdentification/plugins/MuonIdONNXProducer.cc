@@ -12,6 +12,7 @@
 #include "DataFormats/GEMRecHit/interface/GEMSegmentCollection.h"
 #include "DataFormats/MuonDetId/interface/GEMDetId.h"
 #include "DataFormats/TrackReco/interface/Track.h"
+#include "DataFormats/TrackReco/interface/TrackExtra.h"
 #include "DataFormats/TrackReco/interface/TrackFwd.h"
 #include "FWCore/Framework/interface/Event.h"
 #include "FWCore/Framework/interface/EventSetup.h"
@@ -88,6 +89,8 @@ public:
         minPt_(config.getParameter<double>("minPt")),
         minP_(config.getParameter<double>("minP")),
         maxAbsEta_(config.getParameter<double>("maxAbsEta")),
+        useOuterState_(config.getParameter<bool>("useOuterState")),
+        logPerEvent_(config.getUntrackedParameter<bool>("logPerEvent")),
         runtime_(
             makeRuntime(config.getParameter<std::string>("modelPath"), config.getParameter<std::string>("backend"))) {
     produces<edm::ValueMap<float>>();
@@ -101,22 +104,48 @@ public:
     std::vector<unsigned int> indices;
     cms::Ort::FloatArrays inputs(8);
     bool finiteFeatures = true;
+    unsigned int nOuterUsed = 0;
     for (unsigned int i = 0; i < tracks->size(); ++i) {
       const auto& track = tracks->at(i);
       // Match the ntuplizer's track_is_good_track mask, including its strict boundaries.
       if (!(track.pt() > minPt_ && track.p() > minP_ && std::abs(track.eta()) < maxAbsEta_))
         continue;
-      const std::array<float, 7> values = {{float(track.px()),
-                                            float(track.py()),
-                                            float(track.pz()),
-                                            float(track.vx()),
-                                            float(track.vy()),
-                                            float(track.vz()),
-                                            float(track.charge())}};
+      float px = float(track.px());
+      float py = float(track.py());
+      float pz = float(track.pz());
+      float vx = float(track.vx());
+      float vy = float(track.vy());
+      float vz = float(track.vz());
+      if (useOuterState_ && track.extra().isAvailable() && track.extra().isNonnull()) {
+        const auto& oPos = track.outerPosition();
+        const auto& oMom = track.outerMomentum();
+        if (std::isfinite(oPos.x()) && std::isfinite(oPos.y()) && std::isfinite(oPos.z()) &&
+            std::isfinite(oMom.x()) && std::isfinite(oMom.y()) && std::isfinite(oMom.z()) &&
+            (oMom.Mag2() > 0.0)) {
+          px = float(oMom.x());
+          py = float(oMom.y());
+          pz = float(oMom.z());
+          vx = float(oPos.x());
+          vy = float(oPos.y());
+          vz = float(oPos.z());
+          ++nOuterUsed;
+        }
+      }
+      const std::array<float, 7> values = {{px, py, pz, vx, vy, vz, float(track.charge())}};
       for (float value : values)
         finiteFeatures &= std::isfinite(value);
       inputs[0].insert(inputs[0].end(), values.begin(), values.end());
       indices.push_back(i);
+    }
+    outerStateTracks_ += nOuterUsed;
+    if (logPerEvent_) {
+      const auto& eid = event.id();
+      edm::LogVerbatim("DeepMuonReco") << "MuonIdONNX event: run=" << eid.run()
+                                       << " lumi=" << eid.luminosityBlock()
+                                       << " event=" << eid.event()
+                                       << " totalTracks=" << tracks->size()
+                                       << " evaluatedTracks=" << indices.size()
+                                       << " outerStateTracks=" << nOuterUsed;
     }
 
     if (!indices.empty()) {
@@ -205,6 +234,8 @@ public:
     edm::LogVerbatim("DeepMuonReco") << "MuonIdONNX inference: events=" << events_.load()
                                      << " inferenceEvents=" << inferenceEvents_.load()
                                      << " evaluatedTracks=" << evaluatedTracks_.load()
+                                     << " outerStateTracks=" << outerStateTracks_.load()
+                                     << " useOuterState=" << (useOuterState_ ? 1 : 0)
                                      << " nonfiniteScores=" << nonfiniteScores_.load()
                                      << " nonfiniteInputEvents=" << nonfiniteInputEvents_.load()
                                      << " missingCollectionEvents=" << missingCollectionEvents_.load();
@@ -221,6 +252,8 @@ public:
     desc.add<double>("minPt", 0.5);
     desc.add<double>("minP", 2.5);
     desc.add<double>("maxAbsEta", 3.0);
+    desc.add<bool>("useOuterState", false);
+    desc.addUntracked<bool>("logPerEvent", true);
     descriptions.add("muonIdONNX", desc);
   }
 
@@ -238,9 +271,11 @@ private:
   const edm::ESGetToken<CSCGeometry, MuonGeometryRecord> cscGeometryToken_;
   const edm::ESGetToken<GEMGeometry, MuonGeometryRecord> gemGeometryToken_;
   const double minPt_, minP_, maxAbsEta_;
+  const bool useOuterState_;
+  const bool logPerEvent_;
   const std::unique_ptr<cms::Ort::ONNXRuntime> runtime_;
-  mutable std::atomic<unsigned long long> events_{0}, inferenceEvents_{0}, evaluatedTracks_{0}, nonfiniteScores_{0},
-      nonfiniteInputEvents_{0}, missingCollectionEvents_{0};
+  mutable std::atomic<unsigned long long> events_{0}, inferenceEvents_{0}, evaluatedTracks_{0}, outerStateTracks_{0},
+      nonfiniteScores_{0}, nonfiniteInputEvents_{0}, missingCollectionEvents_{0};
   mutable std::atomic<bool> warnedMissing_{false}, warnedNonfinite_{false};
 };
 

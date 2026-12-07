@@ -5,7 +5,9 @@ import math
 import FWCore.ParameterSet.Config as cms
 
 
-def customizeMuonIdONNX(process, modelPath, backend="cpu", applyFilter=False, threshold=0.38735):
+def customizeMuonIdONNX(
+    process, modelPath, backend="cpu", applyFilter=False, threshold=0.38735, useOuterState=False
+):
     if backend not in ("cpu", "cuda"):
         raise ValueError("MuonIdONNX backend must be 'cpu' or 'cuda'")
     if not modelPath:
@@ -19,6 +21,7 @@ def customizeMuonIdONNX(process, modelPath, backend="cpu", applyFilter=False, th
         process.load("RecoMuon.MuonIdentification.muonIdONNX_cfi")
     process.muonIdONNX.modelPath = cms.string(str(modelPath))
     process.muonIdONNX.backend = cms.string(backend)
+    process.muonIdONNX.useOuterState = cms.bool(bool(useOuterState))
     process.muonIdProducerTask.add(process.muonIdONNX)
     process.muons1stStep.deepMuonScores = cms.InputTag("muonIdONNX")
     process.muons1stStep.applyDeepMuonFilter = cms.bool(applyFilter)
